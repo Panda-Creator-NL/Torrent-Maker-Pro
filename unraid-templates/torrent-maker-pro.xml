@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Torrent-Maker-Pro</Name>
-  <Repository>pandaboynl/torrent-maker-pro:latest</Repository>
+  <Repository>pandacreatornl/torrent-maker-pro:latest</Repository>
   <Registry>https://hub.docker.com/r/pandacreatornl/torrent-maker-pro</Registry>
   <Network>bridge</Network>
   <MyIP/>
