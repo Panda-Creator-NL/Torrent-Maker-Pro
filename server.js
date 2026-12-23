@@ -60,6 +60,7 @@ app.post('/api/verkenner', (req, res) => {
 
 let alleTaken = [];
 let werkDraadDraait = false;
+let stopAangevraagd = false;
 let laatsteConfig = { trackers: '', webhookUrl: '', turbo: true };
 
 app.post('/api/maak-batch', (req, res) => {
@@ -75,11 +76,21 @@ app.post('/api/maak-batch', (req, res) => {
         turbo: Boolean(turbo)
     };
 
+    stopAangevraagd = false;
+
     taken.forEach(nieuweTaak => {
         const veiligPad = veiligPadBinnenData(nieuweTaak.pad);
         if (!veiligPad || !nieuweTaak.naam) return;
 
-        if (!alleTaken.find(t => t.id === nieuweTaak.id || (t.pad === veiligPad && (t.status === 'wachtend' || t.status === 'bezig')))) {
+        const bestaand = alleTaken.find(
+            t => t.id === nieuweTaak.id || (t.pad === veiligPad && (t.status === 'wachtend' || t.status === 'bezig' || t.status === 'gestopt'))
+        );
+
+        if (bestaand) {
+            if (bestaand.status === 'gestopt') {
+                bestaand.status = 'wachtend';
+            }
+        } else {
             alleTaken.push({
                 id: nieuweTaak.id,
                 pad: veiligPad,
@@ -96,14 +107,56 @@ app.post('/api/maak-batch', (req, res) => {
     }
 });
 
+app.post('/api/stop', (req, res) => {
+    stopAangevraagd = true;
+    res.json({ success: true, stopping: werkDraadDraait });
+});
+
+app.post('/api/hervat', (req, res) => {
+    const { trackers, webhookUrl, turbo } = req.body || {};
+
+    if (typeof trackers === 'string' || typeof webhookUrl === 'string' || typeof turbo !== 'undefined') {
+        laatsteConfig = {
+            trackers: typeof trackers === 'string' ? trackers : laatsteConfig.trackers,
+            webhookUrl: typeof webhookUrl === 'string' ? webhookUrl.trim() : laatsteConfig.webhookUrl,
+            turbo: typeof turbo !== 'undefined' ? Boolean(turbo) : laatsteConfig.turbo
+        };
+    }
+
+    stopAangevraagd = false;
+    alleTaken.forEach(t => {
+        if (t.status === 'gestopt') t.status = 'wachtend';
+    });
+
+    res.json({ success: true });
+
+    if (!werkDraadDraait && alleTaken.some(t => t.status === 'wachtend')) {
+        startAchtergrondWerk();
+    }
+});
+
 app.get('/api/status', (req, res) => {
-    res.json({ taken: alleTaken });
+    res.json({
+        taken: alleTaken,
+        isBezig: werkDraadDraait,
+        stopAangevraagd
+    });
 });
 
 app.post('/api/wis-voltooid', (req, res) => {
-    alleTaken = alleTaken.filter(t => t.status === 'wachtend' || t.status === 'bezig');
+    alleTaken = alleTaken.filter(t => t.status === 'wachtend' || t.status === 'bezig' || t.status === 'gestopt');
     res.json({ success: true });
 });
+
+function verwijderBestandVeilig(bestandPad) {
+    try {
+        if (fs.existsSync(bestandPad)) {
+            fs.unlinkSync(bestandPad);
+        }
+    } catch (e) {
+        console.warn(`Kon gedeeltelijk bestand niet opruimen (${bestandPad}):`, e.message);
+    }
+}
 
 async function startAchtergrondWerk() {
     if (werkDraadDraait) return;
@@ -123,7 +176,7 @@ async function startAchtergrondWerk() {
             .filter(t => t !== '');
 
         async function verwerk() {
-            while (true) {
+            while (!stopAangevraagd) {
                 const taak = alleTaken.find(t => t.status === 'wachtend');
                 if (!taak) break;
 
@@ -149,6 +202,7 @@ async function startAchtergrondWerk() {
                     afgerondInDezeRun++;
                 } catch (e) {
                     console.error(`Fout bij ${taak.naam}:`, e);
+                    verwijderBestandVeilig(opslagPad);
                     taak.status = 'fout';
                 }
             }
@@ -178,8 +232,12 @@ async function startAchtergrondWerk() {
         }
     } finally {
         werkDraadDraait = false;
-        // Als er op het allerlaatste moment nog nieuwe taken zijn binnengekomen, direct opnieuw starten
-        if (alleTaken.some(t => t.status === 'wachtend')) {
+        if (stopAangevraagd) {
+            alleTaken.forEach(t => {
+                if (t.status === 'wachtend') t.status = 'gestopt';
+            });
+            stopAangevraagd = false;
+        } else if (alleTaken.some(t => t.status === 'wachtend')) {
             startAchtergrondWerk();
         }
     }
