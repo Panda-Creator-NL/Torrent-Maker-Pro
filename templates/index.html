@@ -76,9 +76,13 @@
         textarea { width: 100%; background: rgba(15, 23, 42, 0.5); border: 1px solid #334155; color: #e2e8f0; padding: 12px; border-radius: 8px; box-sizing: border-box; font-family: monospace; transition: border-color 0.3s ease; height: 280px; resize: none; font-size: 12px; line-height: 1.5; }
         textarea:focus { outline: none; border-color: #3b82f6; }
         
-        .btn { background: linear-gradient(to right, #6366f1, #3b82f6); color: white; border: none; padding: 14px; width: 100%; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 25px; transition: opacity 0.3s; box-shadow: 0 4px 15px rgba(99, 102, 241, 0.4); }
+        .btn-row { display: flex; gap: 12px; margin-top: 25px; }
+        .btn { background: linear-gradient(to right, #6366f1, #3b82f6); color: white; border: none; padding: 14px; flex: 1; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; transition: opacity 0.3s; box-shadow: 0 4px 15px rgba(99, 102, 241, 0.4); }
         .btn:hover:not(:disabled) { opacity: 0.9; }
         .btn:disabled { cursor: not-allowed; opacity: 0.85; }
+        .btn-stop { background: linear-gradient(to right, #dc2626, #b91c1c); color: white; border: none; padding: 14px 20px; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; transition: opacity 0.3s; box-shadow: 0 4px 15px rgba(220, 38, 38, 0.35); flex: 0 0 180px; }
+        .btn-stop:hover:not(:disabled) { opacity: 0.9; }
+        .btn-stop:disabled { cursor: not-allowed; opacity: 0.7; }
         
         .job-list { margin-top: 25px; max-height: 250px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px; background: rgba(15, 23, 42, 0.5); padding: 10px; display: none; }
         .job-item { display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #1e293b; font-size: 13px; gap: 12px; }
@@ -89,6 +93,7 @@
         .status-wachtend { color: #94a3b8; }
         .status-bezig { color: #fbbf24; font-weight: bold; }
         .status-klaar { color: #10b981; font-weight: bold; }
+        .status-gestopt { color: #f97316; font-weight: bold; }
         .status-fout { color: #ef4444; font-weight: bold; }
         
         ::-webkit-scrollbar { width: 8px; }
@@ -224,7 +229,10 @@
     </div>
 
     <div class="job-list" id="job-lijst"></div>
-    <button class="btn" id="startBtn" style="display: none;"></button>
+    <div class="btn-row" id="actie-balk" style="display: none;">
+        <button class="btn" id="startBtn"></button>
+        <button class="btn-stop" id="stopBtn" onclick="stopGenereren()" style="display: none;">⏹️ Stop</button>
+    </div>
 </div>
 
 <script>
@@ -366,6 +374,8 @@
 
     let lokaleWachtrij = [];
     let serverWachtrij = [];
+    let serverIsBezig = false;
+    let serverStopAangevraagd = false;
     let laatsteWachtrijHash = '';
 
     async function syncMetServer() {
@@ -375,6 +385,8 @@
             const data = await res.json();
             if (Array.isArray(data.taken)) {
                 serverWachtrij = data.taken;
+                serverIsBezig = Boolean(data.isBezig);
+                serverStopAangevraagd = Boolean(data.stopAangevraagd);
                 tekenWachtrij();
             }
         } catch (e) {}
@@ -397,31 +409,41 @@
 
     function tekenWachtrij(forceer = false) {
         const comboLijst = [...serverWachtrij, ...lokaleWachtrij];
-        const nieuweHash = JSON.stringify(comboLijst.map(t => [t.id, t.naam, t.status]));
+        const nieuweHash = JSON.stringify([
+            comboLijst.map(t => [t.id, t.naam, t.status]),
+            serverIsBezig,
+            serverStopAangevraagd
+        ]);
         if (!forceer && nieuweHash === laatsteWachtrijHash) return;
         laatsteWachtrijHash = nieuweHash;
 
         const lijstDiv = document.getElementById('job-lijst');
+        const actieBalk = document.getElementById('actie-balk');
         const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
 
         if (comboLijst.length === 0) {
             lijstDiv.style.display = 'none';
-            startBtn.style.display = 'none';
+            actieBalk.style.display = 'none';
+            stopBtn.style.display = 'none';
             lijstDiv.innerHTML = '';
             return;
         }
 
         const vorigeScroll = lijstDiv.scrollTop;
         lijstDiv.style.display = 'block';
+        actieBalk.style.display = 'flex';
         lijstDiv.innerHTML = '';
 
         let heeftNieuw = false;
-        let isBezigOpServer = false;
+        let isBezigOpServer = serverIsBezig;
+        let heeftGestopt = false;
         let heeftKlaar = false;
 
         comboLijst.forEach(taak => {
             if (taak.status === 'nieuw') heeftNieuw = true;
             if (taak.status === 'wachtend' || taak.status === 'bezig') isBezigOpServer = true;
+            if (taak.status === 'gestopt') heeftGestopt = true;
             if (taak.status === 'klaar' || taak.status === 'fout') heeftKlaar = true;
 
             const div = document.createElement('div');
@@ -445,6 +467,9 @@
             } else if (taak.status === 'bezig') {
                 statusSpan.className = 'status-bezig';
                 statusSpan.textContent = '⚙️ Server: Bezig...';
+            } else if (taak.status === 'gestopt') {
+                statusSpan.className = 'status-gestopt';
+                statusSpan.textContent = '⏹️ Gestopt';
             } else if (taak.status === 'klaar') {
                 statusSpan.className = 'status-klaar';
                 statusSpan.textContent = '✅ Klaar';
@@ -470,7 +495,16 @@
 
         lijstDiv.scrollTop = vorigeScroll;
 
-        startBtn.style.display = 'block';
+        if (isBezigOpServer) {
+            stopBtn.style.display = 'block';
+            stopBtn.disabled = serverStopAangevraagd;
+            stopBtn.textContent = serverStopAangevraagd ? '⏳ Stoppen...' : '⏹️ Stop';
+        } else {
+            stopBtn.style.display = 'none';
+            stopBtn.disabled = false;
+            stopBtn.textContent = '⏹️ Stop';
+        }
+
         startBtn.disabled = false;
 
         if (heeftNieuw) {
@@ -478,15 +512,27 @@
             startBtn.onclick = stuurNaarServer;
             startBtn.style.background = 'linear-gradient(to right, #6366f1, #3b82f6)';
         } else if (isBezigOpServer) {
-            startBtn.textContent = '⚙️ Server Bezig (Afsluiten = Veilig)';
+            startBtn.textContent = serverStopAangevraagd ? '⏳ Bezig met stoppen...' : '⚙️ Server Bezig (Afsluiten = Veilig)';
             startBtn.onclick = null;
             startBtn.style.background = '#475569';
             startBtn.disabled = true;
+        } else if (heeftGestopt) {
+            startBtn.textContent = '▶️ Hervat Genereren';
+            startBtn.onclick = hervatGenereren;
+            startBtn.style.background = 'linear-gradient(to right, #f97316, #ea580c)';
         } else if (heeftKlaar) {
             startBtn.textContent = '✨ Wis Voltooide Taken';
             startBtn.onclick = wisVoltooideTakenOpServer;
             startBtn.style.background = 'linear-gradient(to right, #10b981, #059669)';
         }
+    }
+
+    function huidigeConfigPayload() {
+        return {
+            trackers: (toonOudeLijst ? (localStorage.getItem('mijnTorrentTrackers') || '') : document.getElementById('trackers').value) || '',
+            webhookUrl: document.getElementById('discordWebhookUrl').value.trim(),
+            turbo: document.getElementById('turboToggle').checked
+        };
     }
 
     async function stuurNaarServer() {
@@ -496,21 +542,56 @@
         btn.textContent = '☁️ Verzenden naar server...';
         btn.disabled = true;
 
-        const isTurboAan = document.getElementById('turboToggle').checked;
-        const trackers = (toonOudeLijst ? (localStorage.getItem('mijnTorrentTrackers') || '') : document.getElementById('trackers').value) || '';
-        const webhookUrl = document.getElementById('discordWebhookUrl').value.trim();
+        const cfg = huidigeConfigPayload();
 
         try {
             const res = await fetch('/api/maak-batch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ taken: lokaleWachtrij, trackers: trackers, webhookUrl: webhookUrl, turbo: isTurboAan })
+                body: JSON.stringify({ taken: lokaleWachtrij, ...cfg })
             });
             if (!res.ok) throw new Error('Serverfout');
             lokaleWachtrij = [];
             syncMetServer();
         } catch (e) {
             toonMelding("Fout", "Kan niet verbinden met de server.");
+            tekenWachtrij(true);
+        }
+    }
+
+    async function stopGenereren() {
+        const stopBtn = document.getElementById('stopBtn');
+        stopBtn.disabled = true;
+        stopBtn.textContent = '⏳ Stoppen...';
+        try {
+            const res = await fetch('/api/stop', { method: 'POST' });
+            if (!res.ok) throw new Error('Stop mislukt');
+            serverStopAangevraagd = true;
+            tekenWachtrij(true);
+        } catch (e) {
+            toonMelding("Fout", "Kon stopsignaal niet naar de server sturen.");
+            stopBtn.disabled = false;
+            stopBtn.textContent = '⏹️ Stop';
+        }
+    }
+
+    async function hervatGenereren() {
+        const btn = document.getElementById('startBtn');
+        btn.textContent = '▶️ Hervatten...';
+        btn.disabled = true;
+
+        const cfg = huidigeConfigPayload();
+
+        try {
+            const res = await fetch('/api/hervat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg)
+            });
+            if (!res.ok) throw new Error('Hervatten mislukt');
+            syncMetServer();
+        } catch (e) {
+            toonMelding("Fout", "Kon de wachtrij niet hervatten.");
             tekenWachtrij(true);
         }
     }
