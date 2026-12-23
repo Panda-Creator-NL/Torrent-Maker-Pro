@@ -19,7 +19,110 @@ function veiligPadBinnenData(invoerPad) {
     return null;
 }
 
-// 1. Zorg dat de browser index.html en logo laadt
+// --- BENCODE HULPFUNCTIES (behoudt info-hash) ---
+function decodeBencode(buf) {
+    let pos = 0;
+
+    function parseValue() {
+        const token = buf[pos];
+        if (token === 105) { // 'i'
+            pos++;
+            const end = buf.indexOf(101, pos); // 'e'
+            if (end === -1) throw new Error('Ongeldige bencode integer');
+            const num = Number(buf.subarray(pos, end).toString('utf8'));
+            pos = end + 1;
+            return num;
+        }
+        if (token === 108) { // 'l'
+            pos++;
+            const list = [];
+            while (buf[pos] !== 101) list.push(parseValue());
+            pos++;
+            return list;
+        }
+        if (token === 100) { // 'd'
+            pos++;
+            const dict = {};
+            while (buf[pos] !== 101) {
+                const key = parseBytes().toString('utf8');
+                dict[key] = parseValue();
+            }
+            pos++;
+            return dict;
+        }
+        return parseBytes();
+    }
+
+    function parseBytes() {
+        const colon = buf.indexOf(58, pos); // ':'
+        if (colon === -1) throw new Error('Ongeldige bencode stringlengte');
+        const len = parseInt(buf.subarray(pos, colon).toString('utf8'), 10);
+        pos = colon + 1;
+        const slice = buf.subarray(pos, pos + len);
+        pos += len;
+        return Buffer.from(slice);
+    }
+
+    return parseValue();
+}
+
+function encodeBencode(val) {
+    if (Buffer.isBuffer(val)) {
+        return Buffer.concat([Buffer.from(`${val.length}:`), val]);
+    }
+    if (typeof val === 'string') {
+        const b = Buffer.from(val, 'utf8');
+        return Buffer.concat([Buffer.from(`${b.length}:`), b]);
+    }
+    if (typeof val === 'number') {
+        return Buffer.from(`i${Math.trunc(val)}e`);
+    }
+    if (Array.isArray(val)) {
+        return Buffer.concat([
+            Buffer.from('l'),
+            ...val.map(encodeBencode),
+            Buffer.from('e')
+        ]);
+    }
+    if (val && typeof val === 'object') {
+        const keys = Object.keys(val).sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+        const parts = [Buffer.from('d')];
+        for (const k of keys) {
+            if (val[k] === undefined) continue;
+            parts.push(encodeBencode(Buffer.from(k, 'utf8')));
+            parts.push(encodeBencode(val[k]));
+        }
+        parts.push(Buffer.from('e'));
+        return Buffer.concat(parts);
+    }
+    throw new Error('Niet-ondersteund bencode type');
+}
+
+function updateTorrentTrackersInPlace(torrentPad, trackerList) {
+    const origineel = fs.readFileSync(torrentPad);
+    const data = decodeBencode(origineel);
+
+    if (!data || typeof data !== 'object' || !data.info) {
+        throw new Error('Geen geldige .torrent structuur');
+    }
+
+    const uniek = Array.from(new Set(trackerList.map(t => t.trim()).filter(Boolean)));
+    if (uniek.length > 0) {
+        data.announce = Buffer.from(uniek[0], 'utf8');
+        data['announce-list'] = uniek.map(t => [Buffer.from(t, 'utf8')]);
+    }
+
+    const bijgewerkt = encodeBencode(data);
+    const tmpPad = `${torrentPad}.tmp.${process.pid}.${Date.now()}`;
+
+    try {
+        fs.writeFileSync(tmpPad, bijgewerkt);
+        fs.renameSync(tmpPad, torrentPad); // Vervangt het oude .torrent bestand
+    } finally {
+        verwijderBestandVeilig(tmpPad);
+    }
+}
+
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 });
@@ -33,12 +136,10 @@ app.get(['/logo.png', '/favicon.ico'], (req, res) => {
     }
 });
 
-// 2. API: Instellingen ophalen
 app.get('/api/settings', (req, res) => {
     res.json({ webhook: process.env.DISCORD_WEBHOOK || '' });
 });
 
-// 3. API: De Unraid Server-Verkenner
 app.post('/api/verkenner', (req, res) => {
     const doelMap = veiligPadBinnenData(req.body.pad) || BASE_DATA_DIR;
 
@@ -47,6 +148,7 @@ app.post('/api/verkenner', (req, res) => {
         const bestandenLijst = items.map(item => ({
             naam: item.name,
             isMap: item.isDirectory(),
+            isTorrent: !item.isDirectory() && item.name.toLowerCase().endsWith('.torrent'),
             pad: path.join(doelMap, item.name)
         }));
         bestandenLijst.sort((a, b) => b.isMap - a.isMap || a.naam.localeCompare(b.naam));
@@ -55,8 +157,6 @@ app.post('/api/verkenner', (req, res) => {
         res.json({ success: false, error: "Kan map niet openen." });
     }
 });
-
-// --- LIVE-SYNC TAAK MANAGER ---
 
 let alleTaken = [];
 let werkDraadDraait = false;
@@ -92,6 +192,7 @@ app.post('/api/maak-batch', (req, res) => {
         const veiligPad = veiligPadBinnenData(nieuweTaak.pad);
         if (!veiligPad || !nieuweTaak.naam) return;
 
+        const isTorrent = veiligPad.toLowerCase().endsWith('.torrent');
         const bestaand = alleTaken.find(
             t => t.id === nieuweTaak.id || (t.pad === veiligPad && (t.status === 'wachtend' || t.status === 'bezig'))
         );
@@ -101,6 +202,7 @@ app.post('/api/maak-batch', (req, res) => {
                 id: nieuweTaak.id,
                 pad: veiligPad,
                 naam: path.basename(nieuweTaak.naam),
+                actie: isTorrent ? 'update' : 'create',
                 status: 'wachtend'
             });
         }
@@ -113,7 +215,6 @@ app.post('/api/maak-batch', (req, res) => {
     }
 });
 
-// Stoppen = gekozen wachtrij direct verwijderen uit de Docker-state
 app.post('/api/stop', (req, res) => {
     stopAangevraagd = true;
     alleTaken = alleTaken.filter(t => t.status === 'bezig');
@@ -161,23 +262,28 @@ async function startAchtergrondWerk() {
                 if (!taak) break;
 
                 taak.status = 'bezig';
+                const isTorrentUpdate = taak.pad.toLowerCase().endsWith('.torrent');
                 const opslagPad = path.join(STORAGE_DIR, taak.naam + '.torrent');
 
                 try {
-                    await new Promise((resolve, reject) => {
-                        const opties = { name: taak.naam };
-                        if (trackerList.length > 0) {
-                            opties.announceList = trackerList.map(t => [t]);
-                        }
+                    if (isTorrentUpdate) {
+                        updateTorrentTrackersInPlace(taak.pad, trackerList);
+                    } else {
+                        await new Promise((resolve, reject) => {
+                            const opties = { name: taak.naam };
+                            if (trackerList.length > 0) {
+                                opties.announceList = trackerList.map(t => [t]);
+                            }
 
-                        createTorrent(taak.pad, opties, (err, torrent) => {
-                            if (err) return reject(err);
-                            fs.writeFile(opslagPad, torrent, (writeErr) => {
-                                if (writeErr) return reject(writeErr);
-                                resolve();
+                            createTorrent(taak.pad, opties, (err, torrent) => {
+                                if (err) return reject(err);
+                                fs.writeFile(opslagPad, torrent, (writeErr) => {
+                                    if (writeErr) return reject(writeErr);
+                                    resolve();
+                                });
                             });
                         });
-                    });
+                    }
 
                     if (stopAangevraagd) {
                         alleTaken = alleTaken.filter(t => t.id !== taak.id);
@@ -187,7 +293,7 @@ async function startAchtergrondWerk() {
                     }
                 } catch (e) {
                     console.error(`Fout bij ${taak.naam}:`, e);
-                    verwijderBestandVeilig(opslagPad);
+                    if (!isTorrentUpdate) verwijderBestandVeilig(opslagPad);
                     if (stopAangevraagd) {
                         alleTaken = alleTaken.filter(t => t.id !== taak.id);
                     } else {
@@ -212,7 +318,7 @@ async function startAchtergrondWerk() {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        content: `🎉 **Torrent Maker Pro:** Succesvol ${afgerondInDezeRun} torrent(s) op de achtergrond gegenereerd!`
+                        content: `🎉 **Torrent Maker Pro:** Succesvol ${afgerondInDezeRun} torrent(s) verwerkt/bijgewerkt!`
                     })
                 });
             } catch (e) {
