@@ -63,6 +63,16 @@ let werkDraadDraait = false;
 let stopAangevraagd = false;
 let laatsteConfig = { trackers: '', webhookUrl: '', turbo: true };
 
+function verwijderBestandVeilig(bestandPad) {
+    try {
+        if (fs.existsSync(bestandPad)) {
+            fs.unlinkSync(bestandPad);
+        }
+    } catch (e) {
+        console.warn(`Kon bestand niet opruimen (${bestandPad}):`, e.message);
+    }
+}
+
 app.post('/api/maak-batch', (req, res) => {
     const { taken, trackers, webhookUrl, turbo } = req.body || {};
 
@@ -83,14 +93,10 @@ app.post('/api/maak-batch', (req, res) => {
         if (!veiligPad || !nieuweTaak.naam) return;
 
         const bestaand = alleTaken.find(
-            t => t.id === nieuweTaak.id || (t.pad === veiligPad && (t.status === 'wachtend' || t.status === 'bezig' || t.status === 'gestopt'))
+            t => t.id === nieuweTaak.id || (t.pad === veiligPad && (t.status === 'wachtend' || t.status === 'bezig'))
         );
 
-        if (bestaand) {
-            if (bestaand.status === 'gestopt') {
-                bestaand.status = 'wachtend';
-            }
-        } else {
+        if (!bestaand) {
             alleTaken.push({
                 id: nieuweTaak.id,
                 pad: veiligPad,
@@ -107,32 +113,16 @@ app.post('/api/maak-batch', (req, res) => {
     }
 });
 
+// Stoppen = gekozen wachtrij direct verwijderen uit de Docker-state
 app.post('/api/stop', (req, res) => {
     stopAangevraagd = true;
-    res.json({ success: true, stopping: werkDraadDraait });
-});
+    alleTaken = alleTaken.filter(t => t.status === 'bezig');
 
-app.post('/api/hervat', (req, res) => {
-    const { trackers, webhookUrl, turbo } = req.body || {};
-
-    if (typeof trackers === 'string' || typeof webhookUrl === 'string' || typeof turbo !== 'undefined') {
-        laatsteConfig = {
-            trackers: typeof trackers === 'string' ? trackers : laatsteConfig.trackers,
-            webhookUrl: typeof webhookUrl === 'string' ? webhookUrl.trim() : laatsteConfig.webhookUrl,
-            turbo: typeof turbo !== 'undefined' ? Boolean(turbo) : laatsteConfig.turbo
-        };
-    }
-
-    stopAangevraagd = false;
-    alleTaken.forEach(t => {
-        if (t.status === 'gestopt') t.status = 'wachtend';
+    res.json({
+        success: true,
+        stopping: werkDraadDraait,
+        taken: alleTaken
     });
-
-    res.json({ success: true });
-
-    if (!werkDraadDraait && alleTaken.some(t => t.status === 'wachtend')) {
-        startAchtergrondWerk();
-    }
 });
 
 app.get('/api/status', (req, res) => {
@@ -144,19 +134,9 @@ app.get('/api/status', (req, res) => {
 });
 
 app.post('/api/wis-voltooid', (req, res) => {
-    alleTaken = alleTaken.filter(t => t.status === 'wachtend' || t.status === 'bezig' || t.status === 'gestopt');
+    alleTaken = alleTaken.filter(t => t.status === 'wachtend' || t.status === 'bezig');
     res.json({ success: true });
 });
-
-function verwijderBestandVeilig(bestandPad) {
-    try {
-        if (fs.existsSync(bestandPad)) {
-            fs.unlinkSync(bestandPad);
-        }
-    } catch (e) {
-        console.warn(`Kon gedeeltelijk bestand niet opruimen (${bestandPad}):`, e.message);
-    }
-}
 
 async function startAchtergrondWerk() {
     if (werkDraadDraait) return;
@@ -198,12 +178,21 @@ async function startAchtergrondWerk() {
                             });
                         });
                     });
-                    taak.status = 'klaar';
-                    afgerondInDezeRun++;
+
+                    if (stopAangevraagd) {
+                        alleTaken = alleTaken.filter(t => t.id !== taak.id);
+                    } else {
+                        taak.status = 'klaar';
+                        afgerondInDezeRun++;
+                    }
                 } catch (e) {
                     console.error(`Fout bij ${taak.naam}:`, e);
                     verwijderBestandVeilig(opslagPad);
-                    taak.status = 'fout';
+                    if (stopAangevraagd) {
+                        alleTaken = alleTaken.filter(t => t.id !== taak.id);
+                    } else {
+                        taak.status = 'fout';
+                    }
                 }
             }
         }
@@ -217,7 +206,7 @@ async function startAchtergrondWerk() {
 
         await Promise.all(werknemers);
 
-        if (webhookUrl && afgerondInDezeRun > 0) {
+        if (!stopAangevraagd && webhookUrl && afgerondInDezeRun > 0) {
             try {
                 await fetch(webhookUrl, {
                     method: 'POST',
@@ -233,9 +222,7 @@ async function startAchtergrondWerk() {
     } finally {
         werkDraadDraait = false;
         if (stopAangevraagd) {
-            alleTaken.forEach(t => {
-                if (t.status === 'wachtend') t.status = 'gestopt';
-            });
+            alleTaken = [];
             stopAangevraagd = false;
         } else if (alleTaken.some(t => t.status === 'wachtend')) {
             startAchtergrondWerk();

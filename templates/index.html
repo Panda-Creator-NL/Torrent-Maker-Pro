@@ -93,7 +93,6 @@
         .status-wachtend { color: #94a3b8; }
         .status-bezig { color: #fbbf24; font-weight: bold; }
         .status-klaar { color: #10b981; font-weight: bold; }
-        .status-gestopt { color: #f97316; font-weight: bold; }
         .status-fout { color: #ef4444; font-weight: bold; }
         
         ::-webkit-scrollbar { width: 8px; }
@@ -437,13 +436,11 @@
 
         let heeftNieuw = false;
         let isBezigOpServer = serverIsBezig;
-        let heeftGestopt = false;
         let heeftKlaar = false;
 
         comboLijst.forEach(taak => {
             if (taak.status === 'nieuw') heeftNieuw = true;
             if (taak.status === 'wachtend' || taak.status === 'bezig') isBezigOpServer = true;
-            if (taak.status === 'gestopt') heeftGestopt = true;
             if (taak.status === 'klaar' || taak.status === 'fout') heeftKlaar = true;
 
             const div = document.createElement('div');
@@ -467,9 +464,6 @@
             } else if (taak.status === 'bezig') {
                 statusSpan.className = 'status-bezig';
                 statusSpan.textContent = '⚙️ Server: Bezig...';
-            } else if (taak.status === 'gestopt') {
-                statusSpan.className = 'status-gestopt';
-                statusSpan.textContent = '⏹️ Gestopt';
             } else if (taak.status === 'klaar') {
                 statusSpan.className = 'status-klaar';
                 statusSpan.textContent = '✅ Klaar';
@@ -512,14 +506,10 @@
             startBtn.onclick = stuurNaarServer;
             startBtn.style.background = 'linear-gradient(to right, #6366f1, #3b82f6)';
         } else if (isBezigOpServer) {
-            startBtn.textContent = serverStopAangevraagd ? '⏳ Bezig met stoppen...' : '⚙️ Server Bezig (Afsluiten = Veilig)';
+            startBtn.textContent = serverStopAangevraagd ? '⏳ Lijst wordt verwijderd...' : '⚙️ Server Bezig (Afsluiten = Veilig)';
             startBtn.onclick = null;
             startBtn.style.background = '#475569';
             startBtn.disabled = true;
-        } else if (heeftGestopt) {
-            startBtn.textContent = '▶️ Hervat Genereren';
-            startBtn.onclick = hervatGenereren;
-            startBtn.style.background = 'linear-gradient(to right, #f97316, #ea580c)';
         } else if (heeftKlaar) {
             startBtn.textContent = '✨ Wis Voltooide Taken';
             startBtn.onclick = wisVoltooideTakenOpServer;
@@ -566,33 +556,18 @@
         try {
             const res = await fetch('/api/stop', { method: 'POST' });
             if (!res.ok) throw new Error('Stop mislukt');
-            serverStopAangevraagd = true;
+            const data = await res.json();
+            serverWachtrij = Array.isArray(data.taken) ? data.taken : [];
+            serverStopAangevraagd = Boolean(data.stopping);
+            if (!data.stopping) {
+                serverIsBezig = false;
+                serverStopAangevraagd = false;
+            }
             tekenWachtrij(true);
         } catch (e) {
             toonMelding("Fout", "Kon stopsignaal niet naar de server sturen.");
             stopBtn.disabled = false;
             stopBtn.textContent = '⏹️ Stop';
-        }
-    }
-
-    async function hervatGenereren() {
-        const btn = document.getElementById('startBtn');
-        btn.textContent = '▶️ Hervatten...';
-        btn.disabled = true;
-
-        const cfg = huidigeConfigPayload();
-
-        try {
-            const res = await fetch('/api/hervat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(cfg)
-            });
-            if (!res.ok) throw new Error('Hervatten mislukt');
-            syncMetServer();
-        } catch (e) {
-            toonMelding("Fout", "Kon de wachtrij niet hervatten.");
-            tekenWachtrij(true);
         }
     }
 
